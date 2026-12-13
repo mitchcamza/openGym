@@ -1,0 +1,140 @@
+# Sync mitchcamza/openGym with DuarteSantos8/openGym.
+#
+# Commit this file to .github/workflows/sync-upstream.yml on the fork's
+# main branch. Scheduled workflows only run from the default branch, and
+# main is this fork's default branch.
+#
+# Branch model:
+#   main    = upstream/main + this workflow
+#   homelab = main + docker-compose.override.yml (Cloudflare tunnel)
+#
+# The workflow therefore merges upstream into main first, then merges the
+# updated main into homelab. Merge conflicts fail the run instead of being
+# resolved automatically.
+#
+# Required secret:
+#   UPSTREAM_SYNC_TOKEN
+#
+# Use a fine-grained personal access token scoped only to
+# mitchcamza/openGym with these repository permissions:
+#   Contents: Read and write
+#   Workflows: Read and write
+#
+# A PAT is needed because the built-in GITHUB_TOKEN cannot push changes
+# to .github/workflows/* files, which upstream may modify.
+
+name: Sync upstream
+
+on:
+  schedule:
+    # Daily at 07:23 UTC. The odd minute avoids the top-of-hour rush and
+    # staggers this from the openNutrition sync.
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: DuarteSantos8/openGym
+  UPSTREAM_BRANCH: main
+
+jobs:
+  sync-main:
+    name: Sync main
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check sync token is configured
+        env:
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          if [ -z "$UPSTREAM_SYNC_TOKEN" ]; then
+            echo "::error::Missing Actions secret UPSTREAM_SYNC_TOKEN."
+            echo "Create a fine-grained PAT for this repository with Contents and Workflows read/write access, then save it as UPSTREAM_SYNC_TOKEN."
+            exit 1
+          fi
+
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+
+      - name: Merge upstream/main into main
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
+          git fetch --no-tags upstream \
+            "${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
+
+          before="$(git rev-parse HEAD)"
+
+          if ! git merge --no-edit "upstream/${UPSTREAM_BRANCH}"; then
+            git merge --abort || true
+            echo "::error::Merge conflict while syncing main with upstream/${UPSTREAM_BRANCH}. Resolve it manually, then rerun this workflow."
+            exit 1
+          fi
+
+          after="$(git rev-parse HEAD)"
+
+          if [ "$before" = "$after" ]; then
+            echo "main is already up to date with upstream/${UPSTREAM_BRANCH}."
+          else
+            echo "Synced main: $before -> $after"
+            git push origin HEAD:main
+          fi
+
+  sync-homelab:
+    name: Sync homelab
+    needs: sync-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out homelab
+        uses: actions/checkout@v4
+        with:
+          ref: homelab
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+
+      - name: Merge main into homelab
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Fetch the main branch pushed by the previous job.
+          git fetch --no-tags origin \
+            "main:refs/remotes/origin/main"
+
+          before="$(git rev-parse HEAD)"
+
+          if ! git merge --no-edit origin/main; then
+            git merge --abort || true
+            echo "::error::Merge conflict while syncing homelab with main. Resolve it manually, then rerun this workflow."
+            exit 1
+          fi
+
+          after="$(git rev-parse HEAD)"
+
+          if [ "$before" = "$after" ]; then
+            echo "homelab is already up to date with main."
+          else
+            echo "Synced homelab: $before -> $after"
+            git push origin HEAD:homelab
+          fi
