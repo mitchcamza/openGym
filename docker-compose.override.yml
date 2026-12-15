@@ -1,4 +1,9 @@
 services:
+  # Scoped API tokens for MCP assistants (Settings -> Integrations -> API tokens).
+  # Compose environment overrides env_file, so this wins over API_TOKENS in .env.
+  api:
+    environment:
+      - API_TOKENS=on
   tunnel:
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
